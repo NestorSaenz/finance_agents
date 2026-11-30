@@ -9,16 +9,45 @@ export interface JumpSection {
   fullLabel?: string;
 }
 
+/** The nearest ancestor that really scrolls vertically: overflow-y auto | scroll AND
+ *  content taller than the box (an overflow-x-auto strip, for example, is skipped). */
+function scrollParent(el: HTMLElement): HTMLElement | null {
+  for (let node = el.parentElement; node; node = node.parentElement) {
+    const overflowY = window.getComputedStyle(node).overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight) {
+      return node;
+    }
+  }
+  return null;
+}
+
+/** Gap kept above the section when it lands at the top of the scroll area; it matches
+ *  the `scroll-mt-2` (0.5rem) of the section wrappers used by the scrollIntoView fallback. */
+const SCROLL_OFFSET_PX = 8;
+
 /** Move to a section INSIDE the panel's scroll container and put focus on its
- *  heading (or the section itself). Motion is skipped with prefers-reduced-motion. */
+ *  heading (or the section itself). Only that container scrolls: scrollIntoView
+ *  would also shift the panel (overflow-hidden) and push its header and the view /
+ *  period selectors out of sight. Motion is skipped with prefers-reduced-motion. */
 export function jumpToSection(id: string): void {
   const target = document.getElementById(id);
   if (!target) return;
   const reduced =
     typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  // scrollIntoView scrolls the nearest scrollable ancestor: the panel, not the window.
-  target.scrollIntoView?.({ block: "start", behavior: reduced ? "auto" : "smooth" });
+  const behavior = reduced ? "auto" : "smooth";
+  const container = scrollParent(target);
+  if (container) {
+    const top =
+      target.getBoundingClientRect().top -
+      container.getBoundingClientRect().top +
+      container.scrollTop -
+      SCROLL_OFFSET_PX;
+    container.scrollTo?.({ top, behavior });
+  } else {
+    // No scrolling ancestor found: keep the plain behavior.
+    target.scrollIntoView?.({ block: "start", behavior });
+  }
   const heading = target.querySelector<HTMLElement>("h2, h3") ?? target;
   if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
   heading.classList.add("focus:outline-none");

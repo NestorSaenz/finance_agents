@@ -1,10 +1,12 @@
 "use client";
 
+import { useId } from "react";
+
 import { useCurrency, useMoney } from "@/context/CurrencyContext";
 import { ATTENTION_LIMIT } from "@/lib/budgets";
 import { committedOfMonth } from "@/lib/committed";
 import { heroFigure } from "@/lib/heroFigure";
-import { summaryFigures } from "@/lib/summary";
+import { summaryColumnTitles, summaryFigures } from "@/lib/summary";
 
 import { CardPayments } from "../CardPayments";
 import { CategorySpendingBars } from "../CategorySpendingBars";
@@ -31,10 +33,26 @@ const IDS = {
 /** The redesigned summary (behind ?nuevo=1): a lead figure, jumps to sections, the
  *  same cards as before in a new order, and the rest under "Más detalles". Every
  *  figure comes from `summaryFigures`, exactly as in SummaryContent. */
-export function SummaryContentV2(props: SummaryContentProps) {
-  const { summary, budget, cards, payments, period, planStatus = null, goalHistory = null } = props;
+export interface SummaryContentV2Props extends SummaryContentProps {
+  /** Desktop (xl+) with the panel widened: two reading columns under the lead card. */
+  twoColumns?: boolean;
+}
+
+export function SummaryContentV2(props: SummaryContentV2Props) {
+  const {
+    summary,
+    budget,
+    cards,
+    payments,
+    period,
+    planStatus = null,
+    goalHistory = null,
+    twoColumns = false,
+  } = props;
   const money = useMoney();
   const currency = useCurrency();
+  const leftId = useId();
+  const rightId = useId();
   const figures = summaryFigures({ ...props, planStatus, goalHistory, currency });
 
   if (!figures.hasData) {
@@ -64,20 +82,14 @@ export function SummaryContentV2(props: SummaryContentProps) {
     ...(showCards ? [{ id: IDS.tarjetas, label: "Tarjetas", fullLabel: "Tarjetas" }] : []),
   ];
 
-  return (
-    <div className="flex flex-col gap-5">
-      <HeroFigure
-        hero={hero}
-        income={figures.income}
-        totalSpent={figures.totalSpent}
-        consumo={figures.expenses}
-        spentOnGoals={figures.spentOnGoals}
-        balance={figures.balance}
-        goalsReturned={figures.goalsReturned}
-        pending={figures.pending}
-      />
-      <SectionJumps sections={jumps} />
+  // The grid only makes sense with something in BOTH columns; otherwise one column.
+  const hasLeft = figures.hasCashFlow || period !== "todo";
+  const hasRight = showCategories || figures.activeGoals.length > 0 || showCards;
+  const useGrid = twoColumns && hasLeft && hasRight;
+  const titles = summaryColumnTitles(period);
 
+  const leftColumn = (
+    <>
       {figures.hasCashFlow && (
         <div id={IDS.flujo} className="scroll-mt-2 focus:outline-none">
           <h3 className="sr-only">Flujo de caja</h3>
@@ -90,7 +102,11 @@ export function SummaryContentV2(props: SummaryContentProps) {
       )}
 
       {period !== "todo" && <SurplusCompact accumulatedSurplus={props.accumulatedSurplus} />}
+    </>
+  );
 
+  const rightColumn = (
+    <>
       {showCategories && (
         <div id={IDS.topes} className="scroll-mt-2">
           <CategorySection
@@ -126,6 +142,44 @@ export function SummaryContentV2(props: SummaryContentProps) {
             compact
           />
         </div>
+      )}
+    </>
+  );
+
+  return (
+    <div className="flex flex-col gap-5">
+      <HeroFigure
+        hero={hero}
+        income={figures.income}
+        totalSpent={figures.totalSpent}
+        consumo={figures.expenses}
+        spentOnGoals={figures.spentOnGoals}
+        balance={figures.balance}
+        goalsReturned={figures.goalsReturned}
+        pending={figures.pending}
+      />
+      <SectionJumps sections={jumps} />
+
+      {useGrid ? (
+        <div className="flex flex-col gap-5 xl:grid xl:grid-cols-2 xl:items-start">
+          <section aria-labelledby={leftId} className="flex min-w-0 flex-col gap-5">
+            <h3 id={leftId} className="hidden text-sm font-semibold text-ink xl:block">
+              {titles.left}
+            </h3>
+            {leftColumn}
+          </section>
+          <section aria-labelledby={rightId} className="flex min-w-0 flex-col gap-5">
+            <h3 id={rightId} className="hidden text-sm font-semibold text-ink xl:block">
+              {titles.right}
+            </h3>
+            {rightColumn}
+          </section>
+        </div>
+      ) : (
+        <>
+          {leftColumn}
+          {rightColumn}
+        </>
       )}
 
       <MoreDetails>

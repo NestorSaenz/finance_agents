@@ -215,3 +215,10 @@ export function summaryFigures(input: SummaryFiguresInput): SummaryFigures {
     viewedMonth,
   };
 }
+
+/** Headings of the two desktop columns, by period. */
+export function summaryColumnTitles(period: string): { left: string; right: string } {
+  if (period === "este_mes") return { left: "Tu mes hasta hoy", right: "Tu plan del mes" };
+  if (period === "todo") return { left: "Tu dinero", right: "Tu plan" };
+  return { left: "Cómo te fue", right: "Tu plan" }; // "mes_pasado" and a picked "YYYY-MM"
+}
