@@ -12,6 +12,8 @@ interface CardsSectionProps {
   period: string;
   /** Past-month cards come back without a statement period. */
   historical: boolean;
+  /** Dense rows (the redesign). */
+  compact?: boolean;
 }
 
 /** "Tarjetas de crédito" with the right subtitle for live vs reconstructed cards. */
@@ -21,6 +23,7 @@ export function CardsSection({
   payments,
   period,
   historical,
+  compact = false,
 }: CardsSectionProps) {
   return (
     <Section
@@ -34,6 +37,7 @@ export function CardsSection({
         transactions={transactions}
         payments={payments?.payments ?? []}
         period={period}
+        compact={compact}
       />
     </Section>
   );

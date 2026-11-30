@@ -18,7 +18,7 @@ function isMonthly(s: BudgetStatusItem): boolean {
 }
 
 /** % of `income`, rounded to one decimal (e.g. 88.5). */
-function pctOf(amount: number, income: number): number {
+export function pctOf(amount: number, income: number): number {
   return Math.round((amount / income) * 1000) / 10;
 }
 
@@ -76,5 +76,45 @@ export function planIncomeShare(
     plannedPct: pctOf(plannedSaving, income),
     combined: categoryTotal > 0 ? { amount: combinedAmount, pct: combinedPct } : null,
     exceedsIncome: combinedPct > 100 && pctOf(categoryTotal, income) <= 100,
+  };
+}
+
+/** Topes listed before "Ver los N topes" (the ones that most need attention). */
+export const ATTENTION_LIMIT = 4;
+
+export interface BudgetsAttention {
+  /** The `n` budgets that most need a look, in display order. */
+  shown: BudgetStatusItem[];
+  hiddenCount: number;
+  /** How many are over their limit (percentage > 100), shown or not. */
+  overCount: number;
+}
+
+/**
+ * Attention order: those already over their limit, then those with the alert
+ * triggered, then the highest % used; ties keep a stable order by name. Pure copy.
+ */
+export function sortByAttention(statuses: BudgetStatusItem[]): BudgetStatusItem[] {
+  return [...statuses].sort((a, b) => {
+    const over = Number(b.percentage > 100) - Number(a.percentage > 100);
+    if (over !== 0) return over;
+    const alert = Number(b.alert_triggered) - Number(a.alert_triggered);
+    if (alert !== 0) return alert;
+    if (b.percentage !== a.percentage) return b.percentage - a.percentage;
+    return a.budget.name.localeCompare(b.budget.name, "es");
+  });
+}
+
+/** The first `n` in attention order, with how many are hidden and how many are over. */
+export function budgetsNeedingAttention(
+  statuses: BudgetStatusItem[],
+  n: number = ATTENTION_LIMIT,
+): BudgetsAttention {
+  const ordered = sortByAttention(statuses);
+  const limit = Math.max(0, n);
+  return {
+    shown: ordered.slice(0, limit),
+    hiddenCount: Math.max(0, ordered.length - limit),
+    overCount: ordered.filter((s) => s.percentage > 100).length,
   };
 }

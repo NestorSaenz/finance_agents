@@ -1,6 +1,8 @@
 "use client";
 
 import { useCurrency, useMoney } from "@/context/CurrencyContext";
+import { ATTENTION_LIMIT } from "@/lib/budgets";
+import { committedOfMonth } from "@/lib/committed";
 import { heroFigure } from "@/lib/heroFigure";
 import { summaryFigures } from "@/lib/summary";
 
@@ -49,6 +51,10 @@ export function SummaryContentV2(props: SummaryContentProps) {
     accumulatedSurplus: props.accumulatedSurplus,
     money,
   });
+  // Topes + plan against the income: only with topes loaded (the current month).
+  const committed = budget
+    ? committedOfMonth(figures.topesShare, figures.plannedSaving, figures.referenceIncome)
+    : null;
   const showCategories = Boolean(budget) || figures.hasPlans || figures.hasHistory;
   const showCards = cards !== null && cards.cards.length > 0;
   const jumps: JumpSection[] = [
@@ -94,6 +100,8 @@ export function SummaryContentV2(props: SummaryContentProps) {
             goalHistory={goalHistory}
             period={period}
             onSelectMonth={props.onSelectMonth}
+            committed={committed}
+            attentionLimit={ATTENTION_LIMIT}
             figures={figures}
           />
         </div>
@@ -115,6 +123,7 @@ export function SummaryContentV2(props: SummaryContentProps) {
             payments={payments}
             period={period}
             historical={figures.historicalCards}
+            compact
           />
         </div>
       )}

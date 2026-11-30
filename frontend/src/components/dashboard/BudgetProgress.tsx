@@ -1,10 +1,15 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { ChevronDown } from "lucide-react";
 
 import { useMoney } from "@/context/CurrencyContext";
-import { budgetIncomeShare, type PlanIncomeShare } from "@/lib/budgets";
+import {
+  budgetIncomeShare,
+  budgetsNeedingAttention,
+  sortByAttention,
+  type PlanIncomeShare,
+} from "@/lib/budgets";
 import { categoryLabel, formatPercent } from "@/lib/format";
 import type { BudgetStatusItem, BudgetStatusList, Transaction } from "@/lib/types";
 
@@ -50,6 +55,11 @@ interface BudgetProgressProps {
   /** True when the month has goal plans: the "no topes" empty message is then
    *  skipped, since the section still has the plan block. */
   hasPlans?: boolean;
+  /** Show only the N budgets that most need attention, with a toggle for the rest.
+   *  Without it every budget is listed (the original behavior). */
+  limit?: number;
+  /** Hide the "Tus topes suman…" lines (a parent card already shows them). */
+  hideIncomeSummary?: boolean;
 }
 
 export function BudgetProgress({
@@ -58,7 +68,11 @@ export function BudgetProgress({
   monthlyIncome,
   plan = null,
   hasPlans = false,
+  limit,
+  hideIncomeSummary = false,
 }: BudgetProgressProps) {
+  const [showAll, setShowAll] = useState(false);
+  const listId = useId();
   // One category's detail expands at a time (mirrors CardStatus's accordion).
   const [openId, setOpenId] = useState<string | null>(null);
 
@@ -87,6 +101,30 @@ export function BudgetProgress({
     [data.statuses, monthlyIncome],
   );
 
+  // With a limit: the N budgets that need attention, or all of them in that order.
+  const attention = useMemo(
+    () => (limit === undefined ? null : budgetsNeedingAttention(data.statuses, limit)),
+    [data.statuses, limit],
+  );
+  const sortedAll = useMemo(
+    () => (limit === undefined ? null : sortByAttention(data.statuses)),
+    [data.statuses, limit],
+  );
+  const canFold = attention !== null && attention.hiddenCount > 0;
+  const rowsToShow =
+    attention === null || sortedAll === null
+      ? data.statuses
+      : canFold && !showAll
+        ? attention.shown
+        : sortedAll;
+  // Over-limit budgets the folded list leaves out: worth saying on the button.
+  const hiddenOver =
+    attention === null ? 0 : attention.overCount - attention.shown.filter((x) => x.percentage > 100).length;
+  const expandLabel =
+    hiddenOver > 0
+      ? `Ver los ${data.statuses.length} topes (${hiddenOver} ${hiddenOver === 1 ? "pasado" : "pasados"} más)`
+      : `Ver los ${data.statuses.length} topes`;
+
   if (data.statuses.length === 0) {
     if (hasPlans) return null;
     return (
@@ -97,21 +135,32 @@ export function BudgetProgress({
     );
   }
 
+  const rowElements = rowsToShow.map((s) => (
+    <BudgetRow
+      key={s.budget.id}
+      status={s}
+      incomePct={share?.pctById.get(s.budget.id)}
+      rows={s.budget.category ? (byCategory.get(s.budget.category) ?? []) : allExpenseRows}
+      isOpen={openId === s.budget.id}
+      onToggle={() => setOpenId((id) => (id === s.budget.id ? null : s.budget.id))}
+    />
+  ));
+
   return (
     <div className="flex flex-col gap-3">
-      <BudgetIncomeSummary share={share} plan={plan} />
-      {data.statuses.map((s) => (
-        <BudgetRow
-          key={s.budget.id}
-          status={s}
-          incomePct={share?.pctById.get(s.budget.id)}
-          rows={s.budget.category ? (byCategory.get(s.budget.category) ?? []) : allExpenseRows}
-          isOpen={openId === s.budget.id}
-          onToggle={() =>
-            setOpenId((id) => (id === s.budget.id ? null : s.budget.id))
-          }
-        />
-      ))}
+      {!hideIncomeSummary && <BudgetIncomeSummary share={share} plan={plan} />}
+      {limit === undefined ? rowElements : <div id={listId} className="flex flex-col gap-3">{rowElements}</div>}
+      {canFold && (
+        <button
+          type="button"
+          onClick={() => setShowAll((v) => !v)}
+          aria-expanded={showAll}
+          aria-controls={listId}
+          className="inline-flex min-h-11 items-center justify-center rounded-lg border border-line px-3 text-sm font-medium text-brand-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400"
+        >
+          {showAll ? "Ver solo los que necesitan atención" : expandLabel}
+        </button>
+      )}
     </div>
   );
 }

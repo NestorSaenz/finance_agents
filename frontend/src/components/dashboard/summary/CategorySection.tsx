@@ -1,6 +1,7 @@
 "use client";
 
 import { useCurrency } from "@/context/CurrencyContext";
+import type { Committed } from "@/lib/committed";
 import type { SummaryFigures } from "@/lib/summary";
 import type { BudgetStatusList, GoalMonthlyHistory, GoalPlanStatusList, Transaction } from "@/lib/types";
 
@@ -8,6 +9,7 @@ import { BudgetIncomeSummary } from "../BudgetIncomeSummary";
 import { BudgetProgress } from "../BudgetProgress";
 import { GoalPlanHistory } from "../GoalPlanHistory";
 import { GoalPlanProgress } from "../GoalPlanProgress";
+import { CommittedCard } from "./CommittedCard";
 import { Section } from "./Section";
 
 interface CategorySectionProps {
@@ -19,6 +21,11 @@ interface CategorySectionProps {
   period: string;
   /** Tapping a month in the plan history switches the panel to it. */
   onSelectMonth?: (month: string) => void;
+  /** Redesign: topes + plan against the income, shown first (replaces the
+   *  "Tus topes suman" lines). Absent/null keeps today's lines. */
+  committed?: Committed | null;
+  /** Redesign: list only the N topes that most need attention (plus a toggle). */
+  attentionLimit?: number;
   figures: Pick<
     SummaryFigures,
     | "referenceIncome"
@@ -40,6 +47,8 @@ export function CategorySection({
   goalHistory,
   period,
   onSelectMonth,
+  committed = null,
+  attentionLimit,
   figures,
 }: CategorySectionProps) {
   const currency = useCurrency();
@@ -56,6 +65,7 @@ export function CategorySection({
       }
     >
       <div className="flex flex-col gap-4">
+        {committed && <CommittedCard data={committed} />}
         {budget ? (
           <BudgetProgress
             data={budget}
@@ -63,10 +73,12 @@ export function CategorySection({
             monthlyIncome={referenceIncome}
             plan={planShare}
             hasPlans={hasPlans}
+            limit={attentionLimit}
+            hideIncomeSummary={committed !== null}
           />
         ) : null}
         {/* Without topes BudgetProgress renders no income lines: show the plan's here. */}
-        {!hasTopes && planShare && <BudgetIncomeSummary share={null} plan={planShare} />}
+        {!hasTopes && planShare && !committed && <BudgetIncomeSummary share={null} plan={planShare} />}
         <GoalPlanProgress data={planStatus} displayCurrency={currency} />
         {goalHistory && onSelectMonth && (
           <GoalPlanHistory
