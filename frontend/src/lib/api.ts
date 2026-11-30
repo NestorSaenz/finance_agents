@@ -44,20 +44,91 @@ interface RequestOptions {
   token?: string | null;
 }
 
+/** Wait before the single retry of a cut read (a stale keep-alive socket is gone by then). */
+export const RETRY_DELAY_MS = 300;
+/** Gateway statuses that mean "the proxy / backend hop failed", worth one retry on a GET. */
+export const RETRYABLE_STATUS: readonly number[] = [502, 503, 504];
+
+/** What happened on one attempt, as far as the retry decision cares. */
+export type Attempt =
+  | { error: unknown }
+  | {
+      status: number;
+      /** For a 500: the body has the JSON shape of OUR API's errors (a real backend 500). */
+      bodyIsApiError?: boolean;
+    };
+
+const NETWORK_ERROR_MESSAGE = /failed to fetch|fetch failed|network|socket hang up|econnreset/i;
+
+function isNetworkError(error: unknown): boolean {
+  if (!(error instanceof Error) || error.name === "AbortError") return false;
+  return error instanceof TypeError || NETWORK_ERROR_MESSAGE.test(error.message);
+}
+
+/**
+ * Whether a failed attempt may be repeated ONCE. Only GETs (idempotent) qualify:
+ * a repeated POST could duplicate a write or rotate a refresh token twice.
+ *  - a network error (not an abort);
+ *  - 502/503/504;
+ *  - a 500 whose body is NOT our API's JSON error (the Next proxy answers a plain
+ *    "Internal Server Error"); a real backend 500 carries JSON and is not retried.
+ * A 503 is retried even when its body is our API's JSON: on purpose, since a 503 means
+ * "temporarily unavailable" (e.g. a cold or restarting instance) and a GET is safe to repeat.
+ */
+export function isRetryable(attempt: Attempt, method: string): boolean {
+  if (method.toUpperCase() !== "GET") return false;
+  if ("error" in attempt) return isNetworkError(attempt.error);
+  if (RETRYABLE_STATUS.includes(attempt.status)) return true;
+  return attempt.status === 500 && attempt.bodyIsApiError === false;
+}
+
+/** True when the response body looks like one of our API's JSON errors. */
+async function hasApiErrorBody(res: Response): Promise<boolean> {
+  try {
+    const data: unknown = await res.clone().json();
+    return (
+      typeof data === "object" &&
+      data !== null &&
+      ("message" in data || "detail" in data || "code" in data || "error" in data)
+    );
+  } catch {
+    return false; // plain text / HTML: not our API
+  }
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const { method = "GET", body, token } = options;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
 
   let res: Response;
-  try {
-    res = await fetch(`${BASE}${path}`, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch {
-    throw new ApiError(0, "No se pudo conectar con el servidor. Revisa tu conexión.");
+  for (let attempt = 0; ; attempt += 1) {
+    const canRetry = attempt === 0;
+    try {
+      res = await fetch(`${BASE}${path}`, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    } catch (error) {
+      if (canRetry && isRetryable({ error }, method)) {
+        await sleep(RETRY_DELAY_MS);
+        continue;
+      }
+      throw new ApiError(0, "No se pudo conectar con el servidor. Revisa tu conexión.");
+    }
+    // Only GETs get here: the check also avoids cloning a response for writes.
+    if (!res.ok && canRetry && method === "GET") {
+      const bodyIsApiError = res.status === 500 ? await hasApiErrorBody(res) : undefined;
+      if (isRetryable({ status: res.status, bodyIsApiError }, method)) {
+        res.body?.cancel().catch(() => undefined); // free the discarded response before waiting
+        await sleep(RETRY_DELAY_MS);
+        continue;
+      }
+    }
+    break;
   }
 
   if (!res.ok) {

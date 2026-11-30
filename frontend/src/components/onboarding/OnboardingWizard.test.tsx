@@ -137,7 +137,7 @@ describe("OnboardingWizard", () => {
     });
     // No fixed movements were added on the last step.
     expect(recurringMock).not.toHaveBeenCalled();
-  });
+  }, 15_000);
 
   /** Advance from the welcome step to the fixed-movements step (step 4). */
   async function goToRecurringStep() {

@@ -9,11 +9,10 @@ interface CapturedInit {
 }
 
 function stubFetch(status: number, body: unknown) {
-  const fetchMock = vi.fn().mockResolvedValue({
-    ok: status >= 200 && status < 300,
-    status,
-    json: async () => body,
-  });
+  // A real Response (it supports clone(), which the client uses when deciding a retry).
+  const fetchMock = vi
+    .fn()
+    .mockImplementation(async () => new Response(JSON.stringify(body), { status }));
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
