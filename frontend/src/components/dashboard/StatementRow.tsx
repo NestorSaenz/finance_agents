@@ -16,7 +16,7 @@ export function StatementRow({
   amount: string;
   isInflow?: boolean;
 }) {
-  const money = useMoney();
+  const money = useMoney({ exact: true });
   return (
     <li className="flex items-start justify-between gap-3 text-sm">
       <div className="min-w-0">

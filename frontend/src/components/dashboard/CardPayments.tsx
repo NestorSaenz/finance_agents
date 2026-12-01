@@ -9,6 +9,8 @@ import type { CardPaymentsList } from "@/lib/types";
  *  down). */
 export function CardPayments({ data }: { data: CardPaymentsList }) {
   const money = useMoney();
+  // Each payment is one movement (cents shown); the total stays a rounded figure.
+  const exactMoney = useMoney({ exact: true });
   if (data.payments.length === 0) return null;
 
   return (
@@ -21,7 +23,7 @@ export function CardPayments({ data }: { data: CardPaymentsList }) {
           <span className="truncate text-ink">{p.card_name}</span>
           <span className="flex shrink-0 items-baseline gap-2">
             <span className="text-xs text-muted">{formatDayMonth(p.payment_date)}</span>
-            <span className="font-medium text-positive">{money(p.amount)}</span>
+            <span className="font-medium text-positive">{exactMoney(p.amount)}</span>
           </span>
         </div>
       ))}

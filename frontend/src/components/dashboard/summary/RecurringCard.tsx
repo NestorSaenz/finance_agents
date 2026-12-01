@@ -58,7 +58,7 @@ function RecurringGroup({
   sign: "+" | "−";
   tone: "positive" | "negative";
 }) {
-  const money = useMoney();
+  const money = useMoney({ exact: true });
   const amountColor = tone === "positive" ? "text-positive" : "text-negative";
   return (
     <div>

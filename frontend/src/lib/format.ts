@@ -47,8 +47,9 @@ const ZERO_DECIMAL_CURRENCIES = new Set([
 // relatively expensive to construct, and formatMoney runs on every row).
 const formatterCache = new Map<string, Intl.NumberFormat>();
 
-function formatterFor(currency: string): Intl.NumberFormat {
-  let formatter = formatterCache.get(currency);
+function formatterFor(currency: string, withCents = false): Intl.NumberFormat {
+  const key = withCents ? `${currency}|cents` : currency;
+  let formatter = formatterCache.get(key);
   if (!formatter) {
     formatter = new Intl.NumberFormat("es", {
       style: "currency",
@@ -56,28 +57,44 @@ function formatterFor(currency: string): Intl.NumberFormat {
       // Each user has a single currency, so the narrow symbol reads cleanly as
       // "$" instead of "MX$"/"COP".
       currencyDisplay: "narrowSymbol",
-      ...(ZERO_DECIMAL_CURRENCIES.has(currency)
-        ? { maximumFractionDigits: 0 }
-        : {}),
+      ...(withCents
+        ? { minimumFractionDigits: 2, maximumFractionDigits: 2 }
+        : ZERO_DECIMAL_CURRENCIES.has(currency)
+          ? { maximumFractionDigits: 0 }
+          : {}),
     });
-    formatterCache.set(currency, formatter);
+    formatterCache.set(key, formatter);
   }
   return formatter;
+}
+
+export type MoneyOptions = {
+  /** Show cents when the amount really has them, even for zero-decimal currencies.
+   *  For single-movement rows, where "26,52" must not read as "27". */
+  exact?: boolean;
+};
+
+/** True when the amount has a non-zero cents part (float noise like
+ *  0.30000000000000004 is absorbed by rounding to cents first). */
+export function hasCents(amount: number): boolean {
+  return Math.round(Math.abs(amount) * 100) % 100 !== 0;
 }
 
 /**
  * Format a decimal string (from the API) as currency in the user's currency.
  * Defaults to COP so existing call sites keep working until a currency is
- * threaded in. Zero-decimal currencies (COP, CLP, JPY, …) drop the cents;
- * others keep Intl's default minor units.
+ * threaded in. Zero-decimal currencies (COP, CLP, JPY, …) drop the cents unless
+ * `exact` is set AND the amount has cents; others keep Intl's default minor units.
  */
 export function formatMoney(
   value: string | number,
   currency: string = "COP",
+  { exact = false }: MoneyOptions = {},
 ): string {
   const amount = typeof value === "number" ? value : Number(value);
   if (Number.isNaN(amount)) return "—";
-  return formatterFor(currency).format(amount);
+  const withCents = exact && ZERO_DECIMAL_CURRENCIES.has(currency) && hasCents(amount);
+  return formatterFor(currency, withCents).format(amount);
 }
 
 const percentFormatter = new Intl.NumberFormat("es", { maximumFractionDigits: 1 });

@@ -164,7 +164,7 @@ describe("SummaryContentV2 reconciles with SummaryContent (same data, same figur
     expect(digits(screen.getByText(/Por aportar a tus metas este mes/))).toBe(oldFigures.porAportar);
     expect(digits(screen.getByText(/Tus topes suman/))).toBe(oldFigures.topes);
     // The headline is the final cash (same number as the Flujo de caja line).
-    expect(digits(screen.getByText("Tu mes · noviembre").nextElementSibling)).toBe(oldFigures.cajaFinal);
+    expect(digits(screen.getByText(/^Tu mes · \p{L}+$/u).nextElementSibling)).toBe(oldFigures.cajaFinal);
   });
 
   it("nothing disappears: Recurrentes, Pagos, the split and Gastos por categoría live in 'Más detalles'", async () => {

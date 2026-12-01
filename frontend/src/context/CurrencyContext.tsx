@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useMemo } from "react";
 
-import { formatMoney } from "@/lib/format";
+import { formatMoney, type MoneyOptions } from "@/lib/format";
 
 // The active user's ISO-4217 currency. Defaults to "COP" so components used
 // outside a provider (or before the profile loads) still format sensibly.
@@ -32,10 +32,11 @@ export function useCurrency(): string {
  * calling `formatMoney` directly in authenticated components so amounts always
  * render in the user's currency.
  */
-export function useMoney(): (value: string | number) => string {
+export function useMoney(options: MoneyOptions = {}): (value: string | number) => string {
   const currency = useContext(CurrencyContext);
+  const exact = options.exact === true;
   return useMemo(
-    () => (value: string | number) => formatMoney(value, currency),
-    [currency],
+    () => (value: string | number) => formatMoney(value, currency, { exact }),
+    [currency, exact],
   );
 }

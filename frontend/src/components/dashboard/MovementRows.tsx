@@ -46,7 +46,7 @@ export function SummaryRow({
   amount: string | number;
   isInflow?: boolean;
 }) {
-  const money = useMoney();
+  const money = useMoney({ exact: true });
   return (
     <li className="flex items-start justify-between gap-3 rounded-xl border border-line bg-surface p-3">
       <div className="min-w-0">
@@ -77,7 +77,7 @@ export function MovementRow({
   tx: Transaction;
   cardNames: Map<string, string>;
 }) {
-  const money = useMoney();
+  const money = useMoney({ exact: true });
   const isIncome = tx.transaction_type === "income";
   const impact = impactMonth(tx);
   const badge = methodBadge(tx, cardNames);
