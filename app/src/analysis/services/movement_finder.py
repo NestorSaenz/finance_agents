@@ -14,6 +14,7 @@ from decimal import Decimal
 from typing import Final
 
 from app.shared.clock import current_today
+from app.shared.money import amounts_close
 from app.shared.text_match import contains_normalized, names_match
 from app.shared.types import MovementKind, TransactionType, UserId
 from app.src.cards.interfaces import CreditCardServiceABC
@@ -76,8 +77,16 @@ class MovementFinder(MovementFinderServiceABC):
         matched = [
             candidate
             for candidate, search in entries
-            if _matches(candidate, search, amount, on_date, text)
+            if _matches(candidate, search, amount, on_date, text, approximate=False)
         ]
+        if not matched and amount is not None:
+            # Nothing exact: look again, on the SAME entries (no extra query), for amounts
+            # that are the stated one rounded to the precision it was said with.
+            matched = [
+                candidate
+                for candidate, search in entries
+                if _matches(candidate, search, amount, on_date, text, approximate=True)
+            ]
         matched.sort(key=lambda c: c.date, reverse=True)
         return matched
 
@@ -107,13 +116,27 @@ def _matches(
     amount: Decimal | None,
     on_date: date | None,
     text: str | None,
+    *,
+    approximate: bool,
 ) -> bool:
-    """Filter a candidate by the given amount/date/text criteria."""
-    if amount is not None and candidate.amount != amount:
-        return False
-    # Date narrows only when there's no amount: the amount is the strong key, so
-    # a misremembered date shouldn't hide the right-amount movement.
-    if amount is None and on_date is not None and candidate.date != on_date:
+    """Filter a candidate by the given amount/date/text criteria.
+
+    ``approximate`` compares the amount with ``amounts_close`` (the stated figure
+    rounded to its precision) instead of ``==``. An exact amount is a strong key, so a
+    misremembered date doesn't hide it; a ROUNDED amount is weak (many movements round
+    to the same figure), so in approximate mode the date filters whenever it is given.
+    """
+    if amount is not None:
+        if approximate:
+            if not amounts_close(amount, candidate.amount):
+                return False
+        elif candidate.amount != amount:
+            return False
+    if (
+        on_date is not None
+        and (amount is None or approximate)
+        and candidate.date != on_date
+    ):
         return False
     if text and not (
         contains_normalized(text, search_text) or names_match(text, search_text)

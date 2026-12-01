@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import cast
 
 import pytest
 
@@ -29,6 +30,7 @@ from app.shared.types import (
 from app.src.budgets.interfaces import BudgetServiceABC
 from app.src.budgets.models import Budget, BudgetCreate, BudgetStatus
 from app.src.cards.cycle import budget_date_for
+from app.src.cards.interfaces import CreditCardServiceABC
 from app.src.cards.models import CreditCard
 from app.src.transactions.interfaces import TransactionServiceABC
 from app.src.transactions.models import SpendingSummary, Transaction, TransactionCreate
@@ -1577,3 +1579,179 @@ class TestCardScopedOps:
 
         assert "ambas" in result.lower() or "fin" in result.lower()
         assert not hasattr(service, "deleted_movements")
+
+
+def _flypass(amount: str, tx_id: str = "f1", day: date = date(2026, 11, 22)) -> Transaction:
+    return _transaction().model_copy(
+        update={
+            "id": tx_id,
+            "description": "Flypass",
+            "amount": Decimal(amount),
+            "transaction_date": day,
+            "card_id": "card-nu",
+        }
+    )
+
+
+class _NuCards:
+    """Only ``list_cards`` is used (to name the card of a near match)."""
+
+    async def list_cards(self, user_id: str) -> list[CreditCard]:
+        return [
+            CreditCard(
+                id="card-nu",
+                user_id=user_id,
+                name="Nu",
+                credit_limit=Decimal("5000000"),
+                cutoff_day=15,
+                payment_day=5,
+                is_active=True,
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        ]
+
+
+def _toolkit(service: FakeTransactionService) -> TransactionToolkit:
+    return TransactionToolkit(service, cards=cast(CreditCardServiceABC, _NuCards()))
+
+
+class TestRoundedAmountDeletes:
+    """A panel showing 27 for a stored 26,52 must not read as not found."""
+
+    async def test_a_rounded_amount_asks_for_confirmation_and_does_not_delete(self) -> None:
+        service = FakeTransactionService()
+        service.items = [_flypass("26.52")]
+
+        result = await _toolkit(service).dispatch(
+            DELETE_TRANSACTION_TOOL, {"description": "Flypass", "amount": 27}, user_id="u1"
+        )
+
+        assert service.deleted == []
+        assert result.startswith("No hay «Flypass» por $27 exactos")
+        assert "$26,52 (2026-11-22, tarjeta Nu)" in result
+        assert "amount=26.52" in result
+        assert not result.startswith("🗑️")
+
+    async def test_repeating_with_the_real_amount_deletes(self) -> None:
+        service = FakeTransactionService()
+        service.items = [_flypass("26.52")]
+
+        result = await _toolkit(service).dispatch(
+            DELETE_TRANSACTION_TOOL, {"description": "Flypass", "amount": 26.52}, user_id="u1"
+        )
+
+        assert service.deleted == [("f1", "u1")]
+        assert result.startswith("🗑️ Eliminé")
+
+    async def test_several_near_rows_are_listed_and_nothing_is_deleted(self) -> None:
+        service = FakeTransactionService()
+        service.items = [_flypass("26.52", "f1"), _flypass("26.80", "f2", date(2026, 11, 21))]
+
+        result = await _toolkit(service).dispatch(
+            DELETE_TRANSACTION_TOOL, {"description": "Flypass", "amount": 27}, user_id="u1"
+        )
+
+        assert service.deleted == []
+        assert "$26,52" in result and "$26,80" in result
+        assert "NO borré nada" in result
+
+    async def test_the_exact_row_wins_over_a_near_one(self) -> None:
+        service = FakeTransactionService()
+        service.items = [_flypass("26.52", "f1"), _flypass("27", "f2")]
+
+        await _toolkit(service).dispatch(
+            DELETE_TRANSACTION_TOOL, {"description": "Flypass", "amount": 27}, user_id="u1"
+        )
+
+        assert service.deleted == [("f2", "u1")]
+
+    async def test_a_far_amount_is_not_a_false_positive(self) -> None:
+        service = FakeTransactionService()
+        service.items = [_flypass("26.00")]
+
+        result = await _toolkit(service).dispatch(
+            DELETE_TRANSACTION_TOOL, {"description": "Flypass", "amount": 27}, user_id="u1"
+        )
+
+        assert service.deleted == []
+        assert result.lower().startswith("no encontré")
+
+    async def test_mixed_items_delete_the_exact_and_hold_back_the_near(self) -> None:
+        service = FakeTransactionService()
+        service.items = [
+            _flypass("26.52", "f1"),
+            _transaction().model_copy(update={"id": "p1", "description": "pizza"}),
+        ]
+
+        result = await _toolkit(service).dispatch(
+            DELETE_TRANSACTION_TOOL,
+            {
+                "items": [
+                    {"description": "pizza", "amount": 50},
+                    {"description": "Flypass", "amount": 27},
+                ]
+            },
+            user_id="u1",
+        )
+
+        assert service.deleted == [("p1", "u1")]
+        assert (
+            "Sin borrar (monto no exacto, confírmalos): Flypass → $26,52 (2026-11-22, tarjeta Nu)"
+            in result
+        )
+
+    async def test_only_near_items_delete_nothing(self) -> None:
+        service = FakeTransactionService()
+        service.items = [_flypass("26.52")]
+
+        result = await _toolkit(service).dispatch(
+            DELETE_TRANSACTION_TOOL,
+            {"items": [{"description": "Flypass", "amount": 27}]},
+            user_id="u1",
+        )
+
+        assert service.deleted == []
+        assert result.startswith("No borré nada")
+
+    async def test_update_by_a_rounded_amount_asks_first(self) -> None:
+        service = FakeTransactionService()
+        service.items = [_flypass("26.52")]
+
+        result = await _toolkit(service).dispatch(
+            UPDATE_TRANSACTION_TOOL,
+            {"description": "Flypass", "amount": 27, "new_amount": 30},
+            user_id="u1",
+        )
+
+        assert service.updated == []
+        assert result.startswith("No hay «Flypass» por $27 exactos")
+        assert "$26,52" in result and "NO lo actualicé" in result
+
+    async def test_update_with_the_real_amount_applies(self) -> None:
+        service = FakeTransactionService()
+        service.items = [_flypass("26.52")]
+
+        await _toolkit(service).dispatch(
+            UPDATE_TRANSACTION_TOOL,
+            {"description": "Flypass", "amount": 26.52, "new_amount": 30},
+            user_id="u1",
+        )
+
+        assert [u[0] for u in service.updated] == ["f1"]
+
+
+class TestRoundedInstallmentDelete:
+    async def test_a_rounded_per_cuota_value_asks_and_does_not_delete_the_purchase(self) -> None:
+        service = FakeTransactionService()
+        service.items = [
+            _cuota_tx("playstation", i, 3, amount=Decimal("54073.40"), tx_id=f"c{i}")
+            for i in (1, 2, 3)
+        ]
+
+        result = await _toolkit(service).dispatch(
+            DELETE_TRANSACTION_TOOL, {"description": "playstation", "amount": 54073}, user_id="u1"
+        )
+
+        assert service.deleted == []  # not one cuota, not the whole purchase
+        assert result.startswith("No hay «playstation» por $54.073 exactos")
+        assert "$54.073,40" in result and "amount=54073.40" in result

@@ -173,3 +173,16 @@ class TestGoalPlanRules:
     def test_existing_total_and_contribution_rules_are_intact(self) -> None:
         assert "NUNCA sumes ni restes cifras tú mismo" in TOOL_AGENT_SYSTEM_PROMPT
         assert "contribute_to_goal → cuando el usuario quiere APORTAR" in TOOL_AGENT_SYSTEM_PROMPT
+
+
+class TestRoundedAmountRule:
+    def test_near_matches_are_confirmed_with_the_real_amount_before_retrying(self) -> None:
+        assert "REGLA (montos redondeados)" in TOOL_AGENT_SYSTEM_PROMPT
+        assert "monto REAL con centavos" in TOOL_AGENT_SYSTEM_PROMPT
+        assert "NUNCA concluyas que no" in TOOL_AGENT_SYSTEM_PROMPT
+
+
+class TestDecimalCommaRule:
+    def test_amounts_use_a_decimal_comma_and_thousands_dots(self) -> None:
+        assert '"$26,52" → amount=26.52' in TOOL_AGENT_SYSTEM_PROMPT
+        assert '"$200.000" → amount=200000' in TOOL_AGENT_SYSTEM_PROMPT

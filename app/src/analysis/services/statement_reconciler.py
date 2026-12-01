@@ -7,10 +7,12 @@ in ONE concurrent round trip for the whole date range, then delegates to it.
 
 import asyncio
 from collections import defaultdict
+from collections.abc import Callable, Iterable, Iterator
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import NamedTuple
 
+from app.shared.money import amounts_close
 from app.shared.text_match import names_match
 from app.shared.types import PaymentMethod, StatementLineKind, TransactionType, UserId
 from app.src.cards.interfaces import CreditCardServiceABC
@@ -37,6 +39,7 @@ class _Record(NamedTuple):
 class _Candidate(NamedTuple):
     """A possible (line, record) pairing, ordered so the best pairs sort first."""
 
+    amount_gap: Decimal  # 0 in the exact pass; the |difference| in the rounded fallback
     distance: int
     name_differs: bool
     card_differs: bool
@@ -61,29 +64,38 @@ def match_lines(
     card still matches). A line WITHOUT a date is never matched (always missing):
     guessing "today" would pair it with an unrelated recent purchase.
 
+    Exact or rounded to the displayed precision as a fallback: a panel that shows
+    "$27" for a stored 26.52 produces a line of 27. After the exact pass, the lines
+    still unassigned may take a FREE record of the same kind and window whose amount is
+    ``amounts_close`` to the line's AND whose name looks alike (or, for card payments,
+    the same card); the smallest amount gap wins, then the usual tie-breakers. An exact
+    match always wins over a rounded one.
+
     Known limits (the data is fetched once per statement range): the transaction
     listing is capped at ``SUMMARY_FETCH_LIMIT`` rows, so a very large or old
     statement can over-report missing lines; and a purchase registered in cuotas
     (installments) is stored with a different amount, so it shows as missing.
     """
     records = [*map(_from_transaction, transactions), *map(_from_payment, payments)]
-    candidates = sorted(
-        _Candidate(
-            distance=abs((record.day - line.date).days),
-            name_differs=not names_match(line.description, record.label),
-            card_differs=not _same_card(line, record),
-            line_index=line_index,
-            record_index=record_index,
-        )
-        for line_index, line in enumerate(lines)
-        if line.date is not None  # an undated line has nothing to be compared on
-        for record_index, record in enumerate(records)
-        if record.kind == line.kind
-        and record.amount == line.amount
-        and abs((record.day - line.date).days) <= window_days
-    )
 
-    assigned = _assign(candidates, len(lines))
+    exact = _assign(
+        sorted(_candidates(lines, records, window_days, range(len(lines)), set(), _is_exact)),
+        len(lines),
+    )
+    rounded = _assign(
+        sorted(
+            _candidates(
+                lines,
+                records,
+                window_days,
+                [i for i in range(len(lines)) if i not in exact],
+                set(exact.values()),
+                _is_rounded_match,
+            )
+        ),
+        len(lines),
+    )
+    assigned = {**exact, **rounded}
 
     return ReconciliationResult(
         matched=[
@@ -91,11 +103,55 @@ def match_lines(
                 line=lines[line_index],
                 matched_label=records[record_index].label,
                 matched_date=records[record_index].day,
+                matched_amount=records[record_index].amount,
             )
             for line_index, record_index in sorted(assigned.items())
         ],
         missing=[line for index, line in enumerate(lines) if index not in assigned],
     )
+
+
+def _is_exact(line: StatementLine, record: _Record) -> bool:
+    return record.amount == line.amount
+
+
+def _is_rounded_match(line: StatementLine, record: _Record) -> bool:
+    """Close in amount to the stated precision AND plausibly the same thing."""
+    return amounts_close(line.amount, record.amount) and (
+        names_match(line.description, record.label)
+        if record.kind != StatementLineKind.CARD_PAYMENT
+        else _same_card(line, record)
+    )
+
+
+def _candidates(
+    lines: list[StatementLine],
+    records: list[_Record],
+    window_days: int,
+    line_indexes: Iterable[int],
+    taken_records: set[int],
+    amount_ok: Callable[[StatementLine, _Record], bool],
+) -> Iterator[_Candidate]:
+    """Every (line, record) pair of the same kind, within the window, passing ``amount_ok``."""
+    for line_index in line_indexes:
+        line = lines[line_index]
+        if line.date is None:  # an undated line has nothing to be compared on
+            continue
+        for record_index, record in enumerate(records):
+            if (
+                record_index not in taken_records
+                and record.kind == line.kind
+                and amount_ok(line, record)
+                and abs((record.day - line.date).days) <= window_days
+            ):
+                yield _Candidate(
+                    amount_gap=abs(record.amount - line.amount),
+                    distance=abs((record.day - line.date).days),
+                    name_differs=not names_match(line.description, record.label),
+                    card_differs=not _same_card(line, record),
+                    line_index=line_index,
+                    record_index=record_index,
+                )
 
 
 def _assign(candidates: list[_Candidate], line_count: int) -> dict[int, int]:

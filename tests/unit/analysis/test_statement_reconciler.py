@@ -1,6 +1,6 @@
 """Unit tests for statement reconciliation (pure matcher + the fetching service)."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
@@ -335,3 +335,118 @@ def test_a_greedy_choice_never_strands_a_line_with_a_free_record() -> None:
         date(2026, 10, 7): date(2026, 10, 10),
         date(2026, 10, 10): date(2026, 10, 13),
     }
+
+
+class TestRoundedAmountFallback:
+    """A panel showing '$27' for a stored 26.52 must not read as 'not registered'."""
+
+    DAY = date(2026, 11, 22)
+
+    def test_a_rounded_amount_matches_and_reports_the_real_one(self) -> None:
+        result = match_lines(
+            [_line("Flypass", "27", self.DAY)],
+            [_tx("Flypass", "26.52", self.DAY)],
+            [],
+            RECONCILE_WINDOW_DAYS,
+        )
+
+        assert result.missing == []
+        assert [m.matched_amount for m in result.matched] == [Decimal("26.52")]
+
+    def test_the_exact_match_wins_over_a_rounded_one(self) -> None:
+        result = match_lines(
+            [_line("Flypass", "27.00", self.DAY)],
+            [_tx("Flypass", "26.52", self.DAY), _tx("Flypass", "27", self.DAY)],
+            [],
+            RECONCILE_WINDOW_DAYS,
+        )
+
+        assert [m.matched_amount for m in result.matched] == [Decimal("27")]
+
+    def test_the_tolerance_is_the_stated_precision_not_a_unit(self) -> None:
+        result = match_lines(
+            [_line("Flypass", "27", self.DAY)],
+            [_tx("Flypass", "26.0", self.DAY)],
+            [],
+            RECONCILE_WINDOW_DAYS,
+        )
+
+        assert [line.amount for line in result.missing] == [Decimal("27")]
+        assert result.matched == []
+
+    def test_a_different_name_is_not_matched(self) -> None:
+        result = match_lines(
+            [_line("Flypass", "27", self.DAY)],
+            [_tx("Supermercado", "26.52", self.DAY)],
+            [],
+            RECONCILE_WINDOW_DAYS,
+        )
+
+        assert len(result.missing) == 1
+
+    def test_outside_the_window_is_not_matched(self) -> None:
+        far = self.DAY - timedelta(days=RECONCILE_WINDOW_DAYS + 1)
+        result = match_lines(
+            [_line("Flypass", "27", self.DAY)],
+            [_tx("Flypass", "26.52", far)],
+            [],
+            RECONCILE_WINDOW_DAYS,
+        )
+
+        assert len(result.missing) == 1
+
+    def test_two_lines_match_two_records_one_to_one(self) -> None:
+        result = match_lines(
+            [_line("Flypass", "27", self.DAY), _line("Flypass", "27", self.DAY)],
+            [_tx("Flypass", "26.52", self.DAY), _tx("Flypass", "26.80", self.DAY)],
+            [],
+            RECONCILE_WINDOW_DAYS,
+        )
+
+        assert result.missing == []
+        assert sorted(m.matched_amount for m in result.matched if m.matched_amount) == [
+            Decimal("26.52"),
+            Decimal("26.80"),
+        ]
+
+    def test_an_exact_line_keeps_its_record_when_a_rounded_line_competes(self) -> None:
+        result = match_lines(
+            [_line("Flypass", "26.52", self.DAY), _line("Flypass", "27", self.DAY)],
+            [_tx("Flypass", "26.52", self.DAY)],
+            [],
+            RECONCILE_WINDOW_DAYS,
+        )
+
+        assert [m.line.amount for m in result.matched] == [Decimal("26.52")]
+        assert [line.amount for line in result.missing] == [Decimal("27")]
+
+
+class TestRoundedCardPayments:
+    DAY = date(2026, 10, 19)
+
+    def _pay_line(self, card: str | None) -> StatementLine:
+        return _line(
+            "Gracias por tu pago", "1303500", self.DAY, StatementLineKind.CARD_PAYMENT, card=card
+        )
+
+    def test_the_same_card_matches_a_rounded_payment(self) -> None:
+        result = match_lines(
+            [self._pay_line("Nu")], [], [_payment("1303500.40", self.DAY, "Nu")], RECONCILE_WINDOW_DAYS
+        )
+
+        assert result.missing == []
+        assert [m.matched_amount for m in result.matched] == [Decimal("1303500.40")]
+
+    def test_another_card_does_not_match(self) -> None:
+        result = match_lines(
+            [self._pay_line("Nu")], [], [_payment("1303500.40", self.DAY, "Visa")], RECONCILE_WINDOW_DAYS
+        )
+
+        assert len(result.missing) == 1
+
+    def test_a_line_without_a_card_does_not_match_a_rounded_payment(self) -> None:
+        result = match_lines(
+            [self._pay_line(None)], [], [_payment("1303500.40", self.DAY, "Nu")], RECONCILE_WINDOW_DAYS
+        )
+
+        assert len(result.missing) == 1

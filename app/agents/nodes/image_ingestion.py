@@ -33,6 +33,7 @@ from app.shared.interfaces.llm import (
     Message,
     MessageRole,
 )
+from app.shared.money import format_money_co
 from app.shared.text_match import normalize
 from app.shared.types import IngestionIntent, StatementLineKind, UserId
 from app.src.analysis.interfaces import StatementReconcilerABC
@@ -150,6 +151,8 @@ _SYSTEM_PROMPT: Final[str] = (
     "- Extrae el MÁXIMO de movimientos que veas.\n"
     "- Contexto colombiano: los montos suelen escribirse con puntos de miles "
     "('200.000' significa 200000, no 200).\n"
+    "- La COMA es el separador decimal: \"26,52\" = 26.52 y \"1.234,50\" = 1234.5 (el punto "
+    "separa miles, la coma los centavos).\n"
     "- Respeta las CATEGORÍAS que aparezcan en el documento aunque no sean estándar "
     "(p. ej. 'jardinería', 'diezmo'); no las fuerces a otras.\n"
     "- Propón la categoría del gasto si es evidente; si no, déjala en null SIN hacer "
@@ -527,6 +530,12 @@ def _format_matched(matched: ReconciledLine) -> str:
     if line.kind == StatementLineKind.CARD_PAYMENT:
         day = f"{matched.matched_date.day}-{_MONTHS_ES[matched.matched_date.month - 1]}"
         return f"💳 pago a tu {matched.matched_label} del {day} ya registrado"
+    if matched.matched_amount is not None and matched.matched_amount != line.amount:
+        # Matched through the rounded amount: show the REAL one so nothing looks missing.
+        return (
+            f"✅ {line.description}: {_money(line.amount)} — ya registrado "
+            f"({_money(matched.matched_amount)}, {matched.matched_date.isoformat()})"
+        )
     return f"✅ {line.description}: {_money(line.amount)} ({(line.date or matched.matched_date).isoformat()})"
 
 
@@ -583,5 +592,5 @@ def _format_card_payment(movement: ExtractedMovement) -> str:
 
 
 def _money(value: Decimal) -> str:
-    """Format an amount in Colombian style: dot thousands, no decimals ($200.000)."""
-    return "$" + f"{value:,.0f}".replace(",", ".")
+    """Format an amount in Colombian style: dot thousands, comma cents only if any."""
+    return format_money_co(value)

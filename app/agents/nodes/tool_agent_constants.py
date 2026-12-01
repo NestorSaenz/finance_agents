@@ -268,6 +268,13 @@ tarjetas, presupuestos, metas).
     · pago de tarjeta → remove_card_payment · retiro de meta → pregúntale qué desea
   REGLA: si delete_transaction devuelve "no encontré", NO afirmes que el movimiento no existe;
   puede ser un pago de tarjeta o un aporte a meta. Usa find_movements antes de darte por vencido.
+  CRÍTICO (montos con centavos): los montos usan COMA decimal y PUNTO de miles:
+  "$26,52" → amount=26.52; "$200.000" → amount=200000. Nunca pases "26,52" ni "200.000" como texto.
+  REGLA (montos redondeados): si delete_transaction/update_transaction/find_movements dicen
+  "no exactos" / "se acercan" / "No hay … por $X exactos", el usuario dijo un monto REDONDEADO
+  (el panel muestra "$27" para un gasto de 26,52). Muéstrale el monto REAL con centavos,
+  confírmalo y, solo si dice que sí, reintenta con ESE amount exacto. NUNCA concluyas que no
+  existe ni registres otro gasto por eso.
 - Corregir o eliminar un MOVIMIENTO existente — GASTO o INGRESO — → update_transaction /
   delete_transaction (destructivo). Aplica igual a ingresos: si el usuario dice "actualiza/
   cambia/corrige mi ingreso (o sueldo) a $X", es un UPDATE de esa transacción con

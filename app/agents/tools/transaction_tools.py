@@ -11,7 +11,7 @@ import asyncio
 import unicodedata
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from pydantic import ValidationError
 
@@ -33,6 +33,7 @@ from app.agents.tools.names import (
 from app.core.exceptions import IncomeCannotBeCreditError, TransactionNotFoundError
 from app.core.logging import get_logger
 from app.shared.clock import current_today
+from app.shared.money import amounts_close, format_money_co
 from app.shared.periods import is_valid_period, period_label, resolve_period
 from app.shared.types import (
     PaymentMethod,
@@ -151,19 +152,54 @@ def _pick_group(
     return None
 
 
-def _resolve_delete_group(
-    pool: list[Transaction],
-    description: str,
-    amount: Decimal | None,
-    tx_date: date | None,
-) -> list[Transaction] | None:
-    """Resolve the transaction (or full installment group) a descriptor refers to."""
+def _candidate_groups(
+    pool: list[Transaction], description: str, tx_date: date | None
+) -> list[list[Transaction]]:
+    """Installment groups whose description (and optional date) fit the descriptor."""
     matched = [t for t in pool if _matches_term(t, description)]
     # A date narrows to a single row ONLY when the match isn't an installment
     # purchase — otherwise it would split the group and leave orphan cuotas.
     if tx_date is not None and not any(_cuota_count(t.description) for t in matched):
         matched = [t for t in matched if t.transaction_date == tx_date]
-    return _pick_group(_installment_groups(matched), amount)
+    return _installment_groups(matched)
+
+
+def _near_amount(group: list[Transaction], stated: Decimal) -> Decimal | None:
+    """The REAL amount of ``group`` that ``stated`` is a rounding of, or ``None``.
+
+    Checked like ``_pick_group`` does: a single row, the installment total, then a
+    per-cuota value.
+    """
+    if len(group) == 1:
+        return group[0].amount if amounts_close(stated, group[0].amount) else None
+    total = sum((t.amount for t in group), Decimal("0"))
+    if amounts_close(stated, total):
+        return total
+    return next((t.amount for t in group if amounts_close(stated, t.amount)), None)
+
+
+def _near_groups(
+    groups: list[list[Transaction]], amount: Decimal
+) -> list[list[Transaction]]:
+    """Groups whose amount is ``amount`` rounded to the precision the user stated."""
+    return [group for group in groups if _near_amount(group, amount) is not None]
+
+
+class _Resolved(NamedTuple):
+    """A transaction found by exact amount, or the near ones that need confirmation."""
+
+    exact: Transaction | None
+    near: list[Transaction]
+    stated: Decimal | None  # the amount the user said (None: none was given)
+
+
+def _near_line(group: list[Transaction], stated: Decimal, card_names: dict[str, str]) -> str:
+    """'$26,52 (2026-11-22, tarjeta Nu)' for a near group (REAL amount, with cents)."""
+    real = _near_amount(group, stated)
+    first = max(group, key=lambda t: t.transaction_date)
+    card = card_names.get(first.card_id) if first.card_id else None
+    where = f", tarjeta {card}" if card else ""
+    return f"{format_money_co(real if real is not None else first.amount)} ({first.transaction_date}{where})"
 
 
 def _budget_date_matches(transaction: Transaction, start: date, end: date) -> bool:
@@ -959,8 +995,20 @@ class TransactionToolkit:
         return _format_analysis(period, income, expenses, by_category, patterns, top)
 
     async def _update(self, args: dict[str, Any], user_id: UserId) -> str:
-        target = await self._resolve_transaction(args, user_id)
+        resolved = await self._resolve_transaction(args, user_id)
+        target = resolved.exact
         if target is None:
+            if resolved.near and resolved.stated is not None:  # near rows imply an amount
+                card_names = await self._card_name_map(user_id)
+                lines = "; ".join(
+                    _near_line([t], resolved.stated, card_names) for t in resolved.near
+                )
+                return (
+                    f"No hay «{str(args.get('description', '')).strip()}» por "
+                    f"{format_money_co(resolved.stated)} exactos; encontré: "
+                    f"{lines}. NO lo actualicé: confírmale al usuario el monto REAL y, si dice que "
+                    "sí, vuelve a llamar con ese amount exacto."
+                )
             return "No encontré esa transacción. ¿Puedes darme más detalles (monto o fecha)?"
         # Fold a re-categorization onto an existing category when it's a close match.
         new_category = _to_category(args.get("new_category"))
@@ -1041,13 +1089,15 @@ class TransactionToolkit:
         pool, _ = await self._service.list_transactions(
             user_id, page=1, page_size=ANALYZE_FETCH_LIMIT
         )
-        group = _resolve_delete_group(
-            pool,
-            description,
-            _opt_decimal(args.get("amount")),
-            _opt_date(args.get("transaction_date")),
-        )
+        amount = _opt_decimal(args.get("amount"))
+        groups = _candidate_groups(pool, description, _opt_date(args.get("transaction_date")))
+        group = _pick_group(groups, amount)
         if group is None:
+            near = _near_groups(groups, amount) if amount is not None else []
+            if amount is not None and near:
+                return await self._near_delete_message(
+                    str(args.get("description", "")).strip(), amount, near, user_id
+                )
             return "No encontré ese gasto (revisa la descripción o el monto)."
         removed = await self._delete_group(group, user_id)
         if removed == 0:
@@ -1059,6 +1109,25 @@ class TransactionToolkit:
         tx = group[0]
         return f"🗑️ Eliminé: {tx.description} — ${tx.amount} ({tx.transaction_date})."
 
+    async def _near_delete_message(
+        self, label: str, amount: Decimal, near: list[list[Transaction]], user_id: UserId
+    ) -> str:
+        """Nothing exact, but rounded matches exist: NEVER delete; ask with the REAL amount."""
+        card_names = await self._card_name_map(user_id)
+        head = f"No hay «{label}» por {format_money_co(amount)} exactos;"
+        if len(near) == 1:
+            real = _near_amount(near[0], amount)
+            line = _near_line(near[0], amount, card_names)
+            return (
+                f"{head} encontré uno por {line}. NO lo borré: confírmale al usuario el monto "
+                f"REAL y, si dice que sí, vuelve a llamar con amount={real}."
+            )
+        lines = "\n".join(f"- {_near_line(g, amount, card_names)}" for g in near)
+        return (
+            f"{head} hay {len(near)} parecidos:\n{lines}\nNO borré nada: pídele al usuario "
+            "que elija cuál (con su monto REAL con centavos) y vuelve a llamar con ese amount exacto."
+        )
+
     async def _delete_many(self, items: list[Any], user_id: UserId) -> str:
         # Resolve every descriptor against ONE fetch, dedupe by id (installment
         # groups expand), then delete all concurrently.
@@ -1067,30 +1136,50 @@ class TransactionToolkit:
         )
         targets: dict[str, Transaction] = {}
         not_found: list[str] = []
+        to_confirm: list[tuple[str, Decimal, list[list[Transaction]]]] = []
         for item in items:
             if not isinstance(item, dict):
                 continue
             label = str(item.get("description", "")).strip()
-            resolved = _resolve_delete_group(
-                pool,
-                label.lower(),
-                _opt_decimal(item.get("amount")),
-                _opt_date(item.get("transaction_date")),
-            )
+            amount = _opt_decimal(item.get("amount"))
+            groups = _candidate_groups(pool, label.lower(), _opt_date(item.get("transaction_date")))
+            resolved = _pick_group(groups, amount)
             if resolved is None:
-                if label:
+                near = _near_groups(groups, amount) if amount is not None else []
+                if amount is not None and near:
+                    to_confirm.append((label, amount, near))  # never deleted unconfirmed
+                elif label:
                     not_found.append(label)
                 continue
             for tx in resolved:
                 targets[tx.id] = tx
 
+        pending = await self._confirm_text(to_confirm, user_id)
         if not targets:
+            if pending:
+                return f"No borré nada. {pending}"
             return "No encontré ninguno de esos gastos (revisa las descripciones o montos)."
         removed = await self._delete_group(list(targets.values()), user_id)
         message = f"🗑️ Eliminé {removed} movimiento(s)."
         if not_found:
             message += f" No encontré: {', '.join(not_found)}."
+        if pending:
+            message += f" {pending}"
         return message
+
+    async def _confirm_text(
+        self, to_confirm: list[tuple[str, Decimal, list[list[Transaction]]]], user_id: UserId
+    ) -> str:
+        """'Sin borrar (monto no exacto, confírmalos): Flypass → $26,52 (2026-11-22)'."""
+        if not to_confirm:
+            return ""
+        card_names = await self._card_name_map(user_id)
+        parts = [
+            f"{label} → {_near_line(group, amount, card_names)}"
+            for label, amount, near in to_confirm
+            for group in near
+        ]
+        return f"Sin borrar (monto no exacto, confírmalos): {'; '.join(parts)}."
 
     async def _delete_group(self, group: list[Transaction], user_id: UserId) -> int:
         """Delete every row in a group concurrently; tolerate already-gone rows."""
@@ -1115,30 +1204,35 @@ class TransactionToolkit:
 
     async def _resolve_transaction(
         self, args: dict[str, Any], user_id: UserId
-    ) -> Transaction | None:
+    ) -> _Resolved:
         """Find the transaction the user means by description (+ optional amount/date).
 
         The LLM never handles ids — it describes the transaction and we resolve it
         here. Among duplicates, the most recent match is returned (fine for a
-        "cualquiera" delete).
+        "cualquiera" delete). With no exact amount, the rows whose amount is the stated
+        one ROUNDED are returned as ``near`` (never acted on without confirmation).
         """
         description = str(args.get("description", "")).lower().strip()
         if not description:
-            return None
+            return _Resolved(None, [], None)
         amount = _opt_decimal(args.get("amount"))
         tx_date = _opt_date(args.get("transaction_date"))
 
         items, _ = await self._service.list_transactions(
             user_id, page=1, page_size=ANALYZE_FETCH_LIMIT
         )
-        matches = [
+        candidates = [
             t
             for t in items
-            if _matches_term(t, description)
-            and (amount is None or t.amount == amount)
-            and (tx_date is None or t.transaction_date == tx_date)
+            if _matches_term(t, description) and (tx_date is None or t.transaction_date == tx_date)
         ]
-        return matches[0] if matches else None
+        exact = [t for t in candidates if amount is None or t.amount == amount]
+        if exact:
+            return _Resolved(exact[0], [], amount)
+        near = (
+            [t for t in candidates if amounts_close(amount, t.amount)] if amount is not None else []
+        )
+        return _Resolved(None, near, amount)
 
 
 def _tx_to_dict(t: Transaction) -> dict[str, Any]:

@@ -96,5 +96,9 @@ class StatementReconcilerABC(ABC):
 
         Reads transactions and card payments over the lines' date range (plus a
         small tolerance) and matches them one-to-one by kind, exact amount and
-        nearby date. Read-only; empty ``lines`` yields an empty result.
+        nearby date. As a fallback for the lines left over, an amount that is the
+        stated one ROUNDED to its precision (27 for a stored 26,52) matches when the
+        name looks alike (or, for card payments, the card is the same); the matched
+        record's real amount is reported in ``matched_amount``. Read-only; empty
+        ``lines`` yields an empty result.
         """

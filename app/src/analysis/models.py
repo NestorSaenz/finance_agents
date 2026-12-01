@@ -162,6 +162,9 @@ class ReconciledLine(BaseModel):
     line: StatementLine
     matched_label: str
     matched_date: date
+    # The amount of the registered record: differs from ``line.amount`` when the line
+    # matched through the rounded-amount fallback (None: not provided).
+    matched_amount: Decimal | None = None
 
 
 class ReconciliationResult(BaseModel):

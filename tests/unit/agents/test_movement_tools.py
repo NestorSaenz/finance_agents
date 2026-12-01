@@ -91,3 +91,42 @@ async def test_unknown_tool_raises() -> None:
     toolkit, _ = _toolkit([])
     with pytest.raises(ValueError, match="Unknown movement tool"):
         await toolkit.dispatch("nope", {}, cast(UserId, "u1"))
+
+
+async def test_a_near_candidate_shows_the_real_amount_and_says_not_exact() -> None:
+    toolkit, _ = _toolkit(
+        [
+            MovementCandidate(
+                kind=MovementKind.EXPENSE,
+                label="Flypass",
+                amount=Decimal("26.52"),
+                date=date(2026, 11, 22),
+            )
+        ]
+    )
+
+    result = await toolkit.dispatch("find_movements", {"amount": 27}, user_id=cast(UserId, "u1"))
+
+    assert "No hay movimientos por $27 exactos" in result
+    assert "$26,52" in result
+    assert "monto REAL" in result
+
+
+async def test_exact_candidates_keep_the_plain_header_and_colombian_format() -> None:
+    toolkit, _ = _toolkit(
+        [
+            MovementCandidate(
+                kind=MovementKind.EXPENSE,
+                label="Arriendo",
+                amount=Decimal("1500000"),
+                date=date(2026, 11, 1),
+            )
+        ]
+    )
+
+    result = await toolkit.dispatch(
+        "find_movements", {"amount": 1500000}, user_id=cast(UserId, "u1")
+    )
+
+    assert result.startswith("Encontré 1 movimiento(s)")
+    assert "$1.500.000" in result

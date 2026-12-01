@@ -16,6 +16,7 @@ from app.agents.tools.names import (
 )
 from app.core.logging import get_logger
 from app.shared.clock import current_today
+from app.shared.money import format_money_co
 from app.shared.types import MovementKind, UserId
 from app.src.analysis.interfaces import MovementFinderServiceABC
 from app.src.analysis.models import MovementCandidate
@@ -38,6 +39,10 @@ _KIND_LABEL: Final[dict[MovementKind, str]] = {
 # Routing hint appended to results: results feed back as plain text, so telling
 # the agent which tool matches each kind keeps deletion grounded and provider-
 # agnostic (the system prompt carries the same mapping).
+_NEAR_HINT: Final[str] = (
+    "\nNinguno coincide EXACTO con el monto pedido: muestra al usuario el monto REAL "
+    "(con centavos), confírmalo y usa ese monto REAL exacto al borrar."
+)
 _ROUTING_HINT: Final[str] = (
     "\n\nConfirma con el usuario CUÁL borrar y usa la herramienta que corresponda al tipo:\n"
     "- gasto/ingreso → delete_transaction (description, amount, transaction_date)\n"
@@ -128,6 +133,12 @@ class MovementToolkit:
             if len(candidates) > _DISPLAY_LIMIT
             else ""
         )
+        if amount is not None and any(c.amount != amount for c in candidates):
+            header = (
+                f"No hay movimientos por {format_money_co(amount)} exactos; estos se acercan "
+                f"(monto REAL){capped}:"
+            )
+            return f"{header}\n{lines}{_NEAR_HINT}{_ROUTING_HINT}"
         header = f"Encontré {len(candidates)} movimiento(s){capped}:"
         return f"{header}\n{lines}{_ROUTING_HINT}"
 
@@ -135,7 +146,7 @@ class MovementToolkit:
 def _format_candidate(candidate: MovementCandidate) -> str:
     return (
         f"- {_KIND_LABEL[candidate.kind]} «{candidate.label}»: "
-        f"${candidate.amount:,.0f} ({candidate.date})"
+        f"{format_money_co(candidate.amount)} ({candidate.date})"
     )
 
 

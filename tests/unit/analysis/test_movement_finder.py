@@ -219,3 +219,49 @@ async def test_income_kind() -> None:
     )
     results = await finder.find_movements(USER, amount=Decimal("5000"), today=TODAY)
     assert results[0].kind == MovementKind.INCOME
+
+
+async def test_a_rounded_amount_finds_the_real_one() -> None:
+    finder = _finder(txs=[_tx("Flypass", "26.52", date(2026, 11, 22))])
+
+    results = await finder.find_movements(USER, amount=Decimal("27"), today=TODAY)
+
+    assert [r.amount for r in results] == [Decimal("26.52")]
+
+
+async def test_the_exact_amount_wins_over_the_rounded_pass() -> None:
+    finder = _finder(
+        txs=[_tx("Flypass", "26.52", date(2026, 11, 22)), _tx("Taxi", "27", date(2026, 11, 20))]
+    )
+
+    results = await finder.find_movements(USER, amount=Decimal("27"), today=TODAY)
+
+    assert [r.amount for r in results] == [Decimal("27")]
+
+
+async def test_an_amount_beyond_the_stated_precision_finds_nothing() -> None:
+    finder = _finder(txs=[_tx("Flypass", "26.0", date(2026, 11, 22))])
+
+    assert await finder.find_movements(USER, amount=Decimal("27"), today=TODAY) == []
+
+
+async def test_a_rounded_amount_still_respects_a_different_date() -> None:
+    # Exact amounts ignore a misremembered date; a ROUNDED amount is a weak key.
+    finder = _finder(txs=[_tx("Flypass", "26.52", date(2026, 11, 22))])
+
+    assert (
+        await finder.find_movements(
+            USER, amount=Decimal("27"), on_date=date(2026, 11, 3), today=TODAY
+        )
+        == []
+    )
+
+
+async def test_a_rounded_amount_with_the_right_date_is_found() -> None:
+    finder = _finder(txs=[_tx("Flypass", "26.52", date(2026, 11, 22))])
+
+    results = await finder.find_movements(
+        USER, amount=Decimal("27"), on_date=date(2026, 11, 22), today=TODAY
+    )
+
+    assert len(results) == 1

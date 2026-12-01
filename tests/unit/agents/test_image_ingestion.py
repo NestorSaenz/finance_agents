@@ -525,3 +525,63 @@ def test_register_mode_with_everything_registered_does_not_propose() -> None:
     assert "propongo" not in report
     assert "Todos ya están registrados ✅" in report
     assert PROPOSAL_HEADER not in report
+
+
+def _flypass(amount: str) -> ExtractedMovement:
+    return _movement("Flypass", amount, payment_method="credito", card="Nu", day="2026-11-22")
+
+
+def test_a_line_matched_through_the_rounded_amount_shows_the_real_one() -> None:
+    movement = _flypass("27")
+    line = _line_of(movement)
+    result = ExtractionResult(movements=[movement])
+    reconciliation = ReconciliationResult(
+        matched=[
+            ReconciledLine(
+                line=line,
+                matched_label="Flypass",
+                matched_date=date(2026, 11, 22),
+                matched_amount=Decimal("26.52"),
+            )
+        ]
+    )
+
+    report = _format_report(result, reconciliation, IngestionIntent.VERIFY)
+
+    assert "✅ Flypass: $27 — ya registrado ($26,52, 2026-11-22)" in report
+    assert PROPOSAL_HEADER not in report  # nothing to register: it is already there
+
+
+def test_an_exact_match_keeps_the_plain_line() -> None:
+    movement = _flypass("5700")
+    reconciliation = ReconciliationResult(
+        matched=[
+            ReconciledLine(
+                line=_line_of(movement),
+                matched_label="Flypass",
+                matched_date=date(2026, 11, 22),
+                matched_amount=Decimal("5700"),
+            )
+        ]
+    )
+
+    report = _format_report(ExtractionResult(movements=[movement]), reconciliation)
+
+    assert "ya registrado (" not in report
+    assert "✅ Flypass: $5.700 (2026-11-22)" in report
+
+
+def test_a_missing_line_with_cents_keeps_them() -> None:
+    movement = _flypass("26.52")
+    reconciliation = ReconciliationResult(missing=[_line_of(movement)])
+
+    report = _format_report(ExtractionResult(movements=[movement]), reconciliation)
+
+    assert "$26,52" in report
+
+
+def test_the_extraction_prompt_tells_that_the_comma_is_the_decimal_separator() -> None:
+    from app.agents.nodes.image_ingestion import _SYSTEM_PROMPT
+
+    assert '"26,52" = 26.52' in _SYSTEM_PROMPT
+    assert '"1.234,50" = 1234.5' in _SYSTEM_PROMPT
